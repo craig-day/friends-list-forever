@@ -342,6 +342,22 @@ local WOW_LABELS = {
     [FOREVER_PROJECT] = "WoW Forever",
 }
 
+-- Our own ruleset. Forever's realm name is empty, so this falls back to our own
+-- Battle.net status ("Forever - PvP - The Barrens"), as read for friends.
+local function FindOwnRuleset()
+    local realm = Plain(GetRealmName and GetRealmName())
+    local ruleset = RulesetFromRealm(realm)
+        or (type(realm) == "string" and realm ~= "" and RULESET_CODES[Flatten(realm)])
+    if ruleset then return ruleset end
+    if C_BattleNet and C_BattleNet.GetGameAccountInfoByGUID and UnitGUID then
+        local game = C_BattleNet.GetGameAccountInfoByGUID(UnitGUID("player"))
+        if game then
+            return RulesetFromRealm(game.realmName) or RulesetFromPresence(game.richPresence)
+        end
+    end
+    return nil
+end
+
 -- Our own game and ruleset, for character friends (who are always on our server).
 local ownGame, ownRuleset
 local function OwnGameInfo()
@@ -352,12 +368,10 @@ local function OwnGameInfo()
             forever = forever,
             label = WOW_LABELS[WOW_PROJECT_ID] or "World of Warcraft",
         }
-        if forever then
-            local realm = GetRealmName and GetRealmName()
-            ownRuleset = RulesetFromRealm(realm)
-                or (type(realm) == "string" and RULESET_CODES[Flatten(realm)])
-        end
     end
+    -- Kept once found; until then, tried again each time (Battle.net may not have
+    -- our status yet just after logging in).
+    if ownGame.forever and not ownRuleset then ownRuleset = FindOwnRuleset() end
     return ownGame, ownRuleset
 end
 
@@ -1006,14 +1020,12 @@ local function Row_OnEnter(self)
     if d.location then
         GameTooltip:AddLine(d.location, 0.8, 0.8, 0.8)
     end
-    -- With any name-line icons on, spell out what they stand for.
-    if db.showGameIcon or db.showRulesetIcon or db.showFactionIcon then
-        local parts = {}
-        if d.game then parts[#parts + 1] = d.game.label end
-        if d.ruleset then parts[#parts + 1] = RULESET_LABELS[d.ruleset] end
-        if d.faction then parts[#parts + 1] = d.faction end
-        if #parts > 0 then GameTooltip:AddLine(table.concat(parts, ", "), 0.8, 0.8, 0.8) end
-    end
+    -- Game, ruleset and faction, as "WoW Forever, PvP, Horde".
+    local parts = {}
+    if d.game then parts[#parts + 1] = d.game.label end
+    if d.ruleset then parts[#parts + 1] = RULESET_LABELS[d.ruleset] end
+    if d.faction then parts[#parts + 1] = d.faction end
+    if #parts > 0 then GameTooltip:AddLine(table.concat(parts, ", "), 0.8, 0.8, 0.8) end
     local left, right = ActionLabel(db.leftClick), ActionLabel(db.rightClick)
     if db.leftClick ~= "none" or db.rightClick ~= "none" then
         GameTooltip:AddLine(" ")

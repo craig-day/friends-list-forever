@@ -13,10 +13,10 @@ official one in the AddOns list while testing.
 
 Usage:
   .\scripts\deploy-local.ps1
-  .\scripts\deploy-local.ps1 -AddOnsPath "E:\Battle.net\World of Warcraft\_retail_\Interface\AddOns"
+  .\scripts\deploy-local.ps1 -AddOnsPath "H:\Battle.net\World of Warcraft\_retail_\Interface\AddOns"
 #>
 param(
-    [string]$AddOnsPath = "E:\Battle.net\World of Warcraft\_forever_\Interface\AddOns"
+    [string]$AddOnsPath = "H:\Battle.net\World of Warcraft\_forever_\Interface\AddOns"
 )
 
 $ErrorActionPreference = "Stop"
