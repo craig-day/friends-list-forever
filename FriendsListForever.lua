@@ -1670,6 +1670,21 @@ end
 
 local settingsCategory
 
+-- How the "Same as me" filters see you, as "You: WoW Forever, PvP, Horde, max level 60".
+local function DescribeSelf()
+    local game, ruleset = OwnGameInfo()
+    local parts = { game.label }
+    if game.forever then
+        parts[#parts + 1] = ruleset and RULESET_LABELS[ruleset] or "ruleset unknown"
+    end
+    parts[#parts + 1] = PlayerFaction() or "faction unknown"
+    local max = MaxLevel()
+    if max and max > 0 then parts[#parts + 1] = "max level " .. max end
+    return "You: " .. table.concat(parts, ", ")
+end
+local SELF_TOOLTIP = "How the filters see you: the \"Same as me\" filters compare each friend with this. "
+    .. "On WoW Forever your ruleset comes from your Battle.net status. While it's unknown, the Ruleset filter hides no one."
+
 local function RegisterOptions()
     if not (Settings and Settings.RegisterVerticalLayoutCategory and Settings.RegisterAddOnSetting) then
         return -- older client without the Settings API; slash commands still work
@@ -1679,7 +1694,19 @@ local function RegisterOptions()
     -- Filters get their own page nested under ours, where the client supports it.
     local subcategories = {}
     if Settings.RegisterVerticalLayoutSubcategory then
-        subcategories.Filters = Settings.RegisterVerticalLayoutSubcategory(category, "Filters")
+        local filtersLayout
+        subcategories.Filters, filtersLayout = Settings.RegisterVerticalLayoutSubcategory(category, "Filters")
+        -- "You: ..." at the top of the page, worked out again each time it's shown.
+        if filtersLayout and CreateSettingsListSectionHeaderInitializer then
+            local selfInit = CreateSettingsListSectionHeaderInitializer(DescribeSelf(), SELF_TOOLTIP)
+            local baseInit = selfInit.InitFrame
+            selfInit.InitFrame = function(self, frame)
+                local data = self.GetData and self:GetData() or self.data
+                if data then data.name = DescribeSelf() end
+                return baseInit(self, frame)
+            end
+            filtersLayout:AddInitializer(selfInit)
+        end
     end
 
     local VAR_TYPES = {
@@ -1737,6 +1764,10 @@ local function BuildEUIPage(pageName, parent, yOffset)
     local W = EllesmereUI.Widgets
     local y = yOffset
     local _, h
+    if pageName == "Filters" then
+        -- The page is built each time it's opened, so this is current.
+        _, h = W:SectionHeader(parent, DescribeSelf():upper(), y); y = y - h
+    end
     _, h = W:SectionHeader(parent, pageName:upper(), y); y = y - h
     for _, opt in ipairs(OPTIONS) do
         if opt.page == pageName then
