@@ -25,7 +25,6 @@ local defaults = {
     factionFilter = "all",
     levelFilter   = "all",
     statusFilter  = "all",
-    showLevel = false,       -- level after each friend's name, as "Name [60]"
     showGameIcon = false,    -- icons at the right end of the name line
     showRulesetIcon = false,
     showFactionIcon = false,
@@ -44,40 +43,38 @@ local defaults = {
     headingColor = "default",
     leftClick  = "inspect", -- what clicking a friend does (see CLICK_ACTIONS)
     rightClick = "menu",
-    headingField = "character", -- top line of each friend row: first choice...
-    headingField2 = "none",     -- ...then these if the friend doesn't have it,
-    headingField3 = "none",     -- ...and finally the character name
-    subField     = "location",  -- second line of each friend row ("none" = one line)
-    subExtraField = "none",     -- shown after the second line as "<second line> - <this>"
+    -- Each friend row's two lines, each "<part 1> - <part 2> - <part 3>" (see LINE_FIELDS).
+    nameField1 = "character",
+    nameField2 = "none",
+    nameField3 = "none",
+    subField1 = "location",   -- all three "none" = one-line rows
+    subField2 = "none",
+    subField3 = "none",
     point  = { "CENTER", "CENTER", 0, 0 },
 }
 
--- Choices for the two lines of a friend row. Order here is the order in the dropdowns.
-local NAME_FIELDS = {
+-- Choices for each part of a friend row's two lines, in dropdown order.
+local LINE_FIELDS = {
+    { "none",      "Nothing" },
     { "character", "Character name" },
     { "realname",  "Real name" },
     { "nickname",  "Nickname (FriendGroups)" },
     { "battletag", "BattleTag" },
-}
--- Fallback steps for the name line; "none" skips straight to the character name.
-local NAME_FALLBACKS = { { "none", "None (use character name)" } }
-for _, choice in ipairs(NAME_FIELDS) do NAME_FALLBACKS[#NAME_FALLBACKS + 1] = choice end
-local SUB_FIELDS = {
-    { "none",      "Nothing (single line)" },
-    { "character", "Character name" },
-    { "realname",  "Real name" },
-    { "nickname",  "Nickname (FriendGroups)" },
-    { "battletag", "BattleTag" },
-    { "location",  "Location" },
-    { "levelraceclass", "Level, race and class" },
-    { "levelclass", "Level and class" },
     { "level",     "Level" },
+    { "levelclass", "Level and class" },
+    { "levelraceclass", "Level, race and class" },
     { "class",     "Class" },
+    { "race",      "Race" },
+    { "location",  "Location" },
+    { "game",      "Game and ruleset" },
+    { "faction",   "Faction" },
+    { "guildrank", "Guild rank" },
     { "groups",    "Other FriendGroups groups" },
 }
--- Same choices for the second line's additional info, where "none" just adds nothing.
-local SUB_EXTRA_FIELDS = { { "none", "Nothing" } }
-for i = 2, #SUB_FIELDS do SUB_EXTRA_FIELDS[#SUB_EXTRA_FIELDS + 1] = SUB_FIELDS[i] end
+local NAME_KEYS = { "nameField1", "nameField2", "nameField3" }
+local SUB_KEYS = { "subField1", "subField2", "subField3" }
+-- Fields that are a name, for the name line's automatic fallback.
+local NAME_PART_FIELDS = { character = true, realname = true, nickname = true, battletag = true }
 -- Filter choices. "all" never hides anyone. A filter only judges friends it knows
 -- about: someone in the Battle.net app has no ruleset, faction or level, so only the
 -- friend type and game filters can hide them.
@@ -409,16 +406,27 @@ end
 
 -- Text for one of the configurable fields; nil when this friend has no such value.
 -- `group` is the FriendGroups group the row is listed under (for "other groups").
-local function FieldText(d, field, group)
+-- `onNameLine` gives the level as "[60]" instead of "Level 60".
+local function FieldText(d, field, group, onNameLine)
     if field == "character" then return d.charName end
     if field == "realname"  then return d.realName end
     if field == "nickname"  then return d.nickname end
     if field == "battletag" then return d.battleTag end
     if field == "location"  then return d.location end
     if field == "level" then
-        return d.level and d.level > 0 and ("Level " .. d.level) or nil
+        if not (d.level and d.level > 0) then return nil end
+        return onNameLine and ("[%d]"):format(d.level) or ("Level " .. d.level)
     end
     if field == "class" then return NonEmpty(d.className) end
+    if field == "race" then return NonEmpty(d.raceName) end
+    if field == "faction" then return d.faction end
+    if field == "guildrank" then return d.guildRank end
+    if field == "game" then
+        -- "WoW Forever PvP", or just the game when it has no ruleset.
+        if not d.game then return nil end
+        local ruleset = d.ruleset and RULESET_LABELS[d.ruleset]
+        return ruleset and (d.game.label .. " " .. ruleset) or d.game.label
+    end
     if field == "levelraceclass" or field == "levelclass" then
         -- "60 Night Elf Druid" (or "60 Druid"), leaving out whatever this friend
         -- doesn't have.
@@ -440,39 +448,69 @@ local function FieldText(d, field, group)
     return nil
 end
 
--- Top line: the first of the user's up to three choices this friend has, then the
--- character name. Battle.net friends who aren't in WoW have no character name, so
--- after that comes whatever name they do have.
-local HEADING_KEYS = { "headingField", "headingField2", "headingField3" }
-
-local function HeadingText(d)
-    for _, key in ipairs(HEADING_KEYS) do
-        local field = db[key]
-        if field and field ~= "none" then
-            local text = FieldText(d, field)
-            if text then return text end
-        end
-    end
+-- The best name a friend has. Battle.net friends who aren't in WoW have no
+-- character name, so then it's whatever name they do have.
+local function BestName(d)
     return d.charName or d.nickname or d.realName or d.battleTag or "?"
 end
 
--- Second line: the chosen field, or nil to show a single line. Skipped when it would
--- just repeat the heading (e.g. heading fell back to the character name).
--- The second line is "<second line> - <additional info>". Either part is left out
--- when the friend doesn't have it or it would just repeat the name line (or the
--- other part); with neither, the friend gets a single line.
-local function SubText(d, group)
-    local heading = HeadingText(d)
-    local function part(field)
-        if not field or field == "none" then return nil end
-        local text = FieldText(d, field, group)
-        if text == heading then return nil end
-        return text
+-- The parts of one line (NAME_KEYS or SUB_KEYS) this friend has, as
+-- { field, text } pairs. Parts that repeat an earlier one (or one in `skip`)
+-- are left out.
+local function LineParts(d, keys, group, onNameLine, skip)
+    local parts, seen = {}, {}
+    for _, key in ipairs(keys) do
+        local field = db[key]
+        if field and field ~= "none" then
+            local text = FieldText(d, field, group, onNameLine)
+            if text and not seen[text] and not (skip and skip[text]) then
+                seen[text] = true
+                parts[#parts + 1] = { field = field, text = text }
+            end
+        end
     end
-    local main, extra = part(db.subField), part(db.subExtraField)
-    if extra == main then extra = nil end
-    if main and extra then return main .. " - " .. extra end
-    return main or extra
+    return parts
+end
+
+local function JoinParts(parts, onNameLine)
+    local out = {}
+    for i, p in ipairs(parts) do
+        -- On the name line the level sits right after the part before it: "Thrall [60]".
+        if i > 1 then out[#out + 1] = (onNameLine and p.field == "level") and " " or " - " end
+        out[#out + 1] = p.text
+    end
+    return table.concat(out)
+end
+
+-- The name line's parts. When none of them is a name the friend has, their best
+-- name goes first, so every row is named.
+local function NameParts(d)
+    local parts = LineParts(d, NAME_KEYS, nil, true)
+    for _, p in ipairs(parts) do
+        if NAME_PART_FIELDS[p.field] then return parts end
+    end
+    table.insert(parts, 1, { field = "character", text = BestName(d) })
+    return parts
+end
+
+-- Name line text, without the AFK/DND tag.
+local function HeadingText(d)
+    return JoinParts(NameParts(d), true)
+end
+
+-- The first part of the name line, for sorting.
+local function SortName(d)
+    return NameParts(d)[1].text
+end
+
+-- Second line text, or nil for a one-line row. Parts already on the name line
+-- aren't repeated.
+local function SubText(d, group)
+    local onName = {}
+    for _, p in ipairs(NameParts(d)) do onName[p.text] = true end
+    local parts = LineParts(d, SUB_KEYS, group, false, onName)
+    if #parts == 0 then return nil end
+    return JoinParts(parts, false)
 end
 
 local function Print(msg)
@@ -511,7 +549,7 @@ end
 
 local function InspectFriend(d)
     if not d.charName then
-        Print(HeadingText(d) .. " isn't logged into WoW, so there's nothing to inspect.")
+        Print(BestName(d) .. " isn't logged into WoW, so there's nothing to inspect.")
         return
     end
     local unit = FindUnitForName(d.inviteTo or d.charName)
@@ -530,7 +568,7 @@ local function InviteFriend(d)
     if d.inviteTo then
         Invite(d.inviteTo)
     else
-        Print(("Can't invite %s: they aren't playing your version of WoW."):format(HeadingText(d)))
+        Print(("Can't invite %s: they aren't playing your version of WoW."):format(BestName(d)))
     end
 end
 
@@ -745,7 +783,7 @@ local function CollectFriends()
     list = kept
 
     for _, d in ipairs(list) do
-        d.sortKey = HeadingText(d):lower()
+        d.sortKey = SortName(d):lower()
     end
     table.sort(list, function(a, b) return a.sortKey < b.sortKey end)
     return list
@@ -1292,6 +1330,13 @@ local function HeaderColor()
     return 1, 0.82, 0
 end
 
+-- A friend's name color, before brightness.
+local function NameColor(d)
+    if d.className then return ClassColor(d.className) end
+    if d.isBNet then return 0.51, 0.77, 1 end -- Battle.net blue: online, but not in WoW
+    return 1, 1, 1
+end
+
 -- Second line color for a friend whose name is r, g, b.
 local SUB_GREYS = { grey = 0.5, lightgrey = 0.75, white = 1 }
 local function SubColor(r, g, b)
@@ -1370,15 +1415,8 @@ local function SetupFriendRow(row, e)
     SetupIcons(row, d)
 
     -- "Name [60]", with the level as part of the name when that setting is on.
-    local suffix = ""
-    if db.showLevel and d.level and d.level > 0 then suffix = (" [%d]"):format(d.level) end
-    row.name:SetText(HeadingText(d) .. suffix .. StatusTag(d.afk, d.dnd))
-    local r, g, b = 1, 1, 1
-    if d.className then
-        r, g, b = ClassColor(d.className)
-    elseif d.isBNet then
-        r, g, b = 0.51, 0.77, 1 -- Battle.net blue: online, but not in WoW
-    end
+    row.name:SetText(HeadingText(d) .. StatusTag(d.afk, d.dnd))
+    local r, g, b = NameColor(d)
     row.name:SetTextColor(AdjustColor(r, g, b, db.nameBrightness))
 
     row.sub:SetTextColor(SubColor(r, g, b))
@@ -1606,18 +1644,11 @@ local OPTIONS = {
       tooltip = "Brightness of the second line, in percent, applied to the color chosen above. Above 100 blends it towards white." },
     { page = "Display", key = "headingColor", kind = "choice", choices = HEADING_COLORS, label = "Group heading color",
       tooltip = "Color of the FriendGroups group headings. Default is gold, or your EllesmereUI accent color. Name brightness applies to headings too." },
-    { page = "Display", key = "headingField", kind = "choice", choices = NAME_FIELDS, label = "Name line",
-      tooltip = "What to show on the first line of each friend. If a friend doesn't have it (character friends have no real name or BattleTag), the fallbacks below are tried, and then the character name." },
-    { page = "Display", key = "headingField2", kind = "choice", choices = NAME_FALLBACKS, label = "Name line fallback",
-      tooltip = "Shown when a friend doesn't have the name line's first choice. The character name is always the last fallback." },
-    { page = "Display", key = "headingField3", kind = "choice", choices = NAME_FALLBACKS, label = "Name line second fallback",
-      tooltip = "Shown when a friend has neither of the choices above. The character name is always the last fallback." },
-    { page = "Display", key = "subField", kind = "choice", choices = SUB_FIELDS, label = "Second line",
-      tooltip = "What to show under each friend's name. \"Other FriendGroups groups\" lists the friend's other groups besides the one they're shown under." },
-    { page = "Display", key = "subExtraField", kind = "choice", choices = SUB_EXTRA_FIELDS, label = "Second line additional info",
-      tooltip = "Added after the second line, as \"<second line> - <additional info>\". Shown on its own if the friend has nothing for the second line." },
-    { page = "Display", key = "showLevel", kind = "toggle", label = "Show level in name",
-      tooltip = "Put each friend's level after their name, as \"Name [60]\"." },
+    -- Three dropdowns each: one under another in game Options, side by side with a preview in EllesmereUI.
+    { page = "Display", key = "nameLine", kind = "line", keys = NAME_KEYS, onNameLine = true, label = "Name line",
+      tooltip = "Each friend's first line, as \"<first> - <second> - <third>\". Parts a friend doesn't have are left out. If none of the parts is a name the friend has, their character name (or nickname, real name or BattleTag) goes first. Level shows as \"Name [60]\"." },
+    { page = "Display", key = "subLine", kind = "line", keys = SUB_KEYS, label = "Second line",
+      tooltip = "The line under each friend's name, as \"<first> - <second> - <third>\". Parts a friend doesn't have, or that are already on the name line, are left out. With nothing to show, the friend gets one line. \"Other FriendGroups groups\" lists the groups besides the one they're shown under." },
     { page = "Display", key = "showGameIcon", kind = "toggle", label = "Show game icon",
       tooltip = "Show which game each friend is playing (WoW Forever, Retail, Classic, the Battle.net app or another Blizzard game) as an icon at the end of their name." },
     { page = "Display", key = "showRulesetIcon", kind = "toggle", label = "Show ruleset icon",
@@ -1685,6 +1716,56 @@ end
 local SELF_TOOLTIP = "How the filters see you: the \"Same as me\" filters compare each friend with this. "
     .. "On WoW Forever your ruleset comes from your Battle.net status. While it's unknown, the Ruleset filter hides no one."
 
+---------------------------------------------------------------------------
+-- Line settings: three dropdowns side by side, "<first> - <second> - <third>",
+-- with a live preview of the line underneath.
+---------------------------------------------------------------------------
+
+local sampleFriend
+-- The friend the previews show: the first one in the panel, else a made-up one.
+local function PreviewFriend()
+    for _, e in ipairs(entries) do
+        if e.friend then return e.friend, e.group end
+    end
+    if not sampleFriend then
+        sampleFriend = {
+            charName = "Thrall", realName = "Alex", battleTag = "Alex#1234", nickname = "Al",
+            level = 60, raceName = "Orc", location = "Orgrimmar", guildRank = "Officer",
+            className = LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE.SHAMAN or "Shaman",
+            game = (OwnGameInfo()), ruleset = "PVP", faction = "Horde",
+            groups = { "Raid team", "Questing" }, isBNet = true,
+        }
+    end
+    return sampleFriend, nil
+end
+
+-- "Preview: Thrall [60] - Orgrimmar", colored as in the panel.
+local function PreviewText(opt)
+    local d, group = PreviewFriend()
+    local r, g, b = NameColor(d)
+    local text
+    if opt.onNameLine then
+        text = ColorCode(AdjustColor(r, g, b, db.nameBrightness)) .. HeadingText(d) .. "|r"
+    else
+        local sub = SubText(d, group)
+        text = sub and (ColorCode(SubColor(r, g, b)) .. sub .. "|r") or "|cff808080(nothing: one-line rows)|r"
+    end
+    return "|cff999999Preview:|r " .. text
+end
+
+local linePreviews = {} -- preview FontString -> its option, on the EllesmereUI page
+
+local function RefreshLinePreviews()
+    for fs, opt in pairs(linePreviews) do
+        if fs:IsVisible() then fs:SetText(PreviewText(opt)) end
+    end
+end
+
+local function LineChanged()
+    Refresh()
+    RefreshLinePreviews()
+end
+
 local function RegisterOptions()
     if not (Settings and Settings.RegisterVerticalLayoutCategory and Settings.RegisterAddOnSetting) then
         return -- older client without the Settings API; slash commands still work
@@ -1714,7 +1795,28 @@ local function RegisterOptions()
         choice = Settings.VarType.String,
         slider = Settings.VarType.Number,
     }
+    -- A line setting is a heading and three plain dropdowns, one under another.
+    local options = {}
     for _, opt in ipairs(OPTIONS) do
+        if opt.kind == "line" then
+            if layout and CreateSettingsListSectionHeaderInitializer then
+                options[#options + 1] = { kind = "header", label = opt.label, tooltip = opt.tooltip }
+            end
+            for i, key in ipairs(opt.keys) do
+                options[#options + 1] = {
+                    page = opt.page, key = key, kind = "choice", choices = LINE_FIELDS, tooltip = opt.tooltip,
+                    label = i == 1 and opt.label or (opt.label .. (i == 2 and ", second part" or ", third part")),
+                }
+            end
+        else
+            options[#options + 1] = opt
+        end
+    end
+
+    for _, opt in ipairs(options) do
+        if opt.kind == "header" then
+            layout:AddInitializer(CreateSettingsListSectionHeaderInitializer(opt.label, opt.tooltip))
+        end
         if opt.kind == "hiddenGroups" and layout and CreateSettingsButtonInitializer then
             -- The game's settings are fixed at load, before groups are known, so here
             -- it's one button that unhides them all.
@@ -1791,6 +1893,36 @@ local function BuildEUIPage(pageName, parent, yOffset)
                         opt.tooltip)
                     y = y - gh
                 end
+            elseif opt.kind == "line" then
+                _, h = W:SectionHeader(parent, opt.label:upper(), y); y = y - h
+                local values, order = {}, {}
+                for _, choice in ipairs(LINE_FIELDS) do
+                    values[choice[1]] = choice[2]
+                    order[#order + 1] = choice[1]
+                end
+                local cfgs = {}
+                for i, key in ipairs(opt.keys) do
+                    cfgs[i] = {
+                        type = "dropdown", values = values, order = order, tooltip = opt.tooltip,
+                        text = i == 1 and opt.label or ("Part " .. i),
+                        getValue = function() return db[key] end,
+                        setValue = function(value) db[key] = value; LineChanged() end,
+                    }
+                end
+                _, h = W:TripleRow(parent, y, cfgs[1], cfgs[2], cfgs[3]); y = y - h
+                -- Live preview under the row (skipped while EUI's search only records labels).
+                h = 0
+                if not (EllesmereUI.IsSearchPrebuild and EllesmereUI.IsSearchPrebuild()) then
+                    local fs = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+                    fs:SetPoint("TOPLEFT", parent, "TOPLEFT", 20, y - 6)
+                    fs:SetPoint("RIGHT", parent, "RIGHT", -20, 0)
+                    fs:SetJustifyH("LEFT")
+                    fs:SetWordWrap(false)
+                    if euiSkin then euiSkin.Font(fs) end
+                    fs:SetText(PreviewText(opt))
+                    linePreviews[fs] = opt
+                    h = 28
+                end
             elseif opt.kind == "toggle" then
                 _, h = W:Toggle(parent, opt.label, y, get, set, opt.tooltip)
             elseif opt.kind == "slider" then
@@ -1820,10 +1952,14 @@ local function RegisterEUIPlugin()
                 description = "Your online friends in a movable panel.",
                 pages       = OPTION_PAGES,
                 buildPage   = BuildEUIPage,
+                -- The friend the previews show may have changed while the page was hidden.
+                onPageCacheRestore = function() RefreshLinePreviews() end,
                 onReset     = function()
                     for _, opt in ipairs(OPTIONS) do
                         if opt.kind == "hiddenGroups" then
                             wipe(db.hiddenGroups)
+                        elseif opt.kind == "line" then
+                            for _, key in ipairs(opt.keys) do db[key] = defaults[key] end
                         else
                             db[opt.key] = defaults[opt.key]
                         end
@@ -1896,6 +2032,18 @@ events:SetScript("OnEvent", function(_, event, arg1)
             db.statusFilter = (db.hideAFK and db.hideDND) and "noafkdnd" or (db.hideAFK and "noafk" or "nodnd")
         end
         db.showBNet, db.inGameOnly, db.sameProjectOnly, db.hideAFK, db.hideDND = nil, nil, nil, nil, nil
+        -- The name line's fallbacks and the second line's two parts became three
+        -- parts per line, and "Show level in name" became a name line part (1.7.0).
+        if db.nameField1 == nil and db.headingField then
+            db.nameField1 = db.headingField
+            if db.showLevel then db.nameField2 = "level" end
+        end
+        if db.subField1 == nil and (db.subField or db.subExtraField) then
+            db.subField1 = db.subField or "none"
+            db.subField2 = db.subExtraField or "none"
+        end
+        db.headingField, db.headingField2, db.headingField3 = nil, nil, nil
+        db.subField, db.subExtraField, db.showLevel = nil, nil, nil
         for k, v in pairs(defaults) do
             if db[k] == nil then db[k] = v end
         end
